@@ -43,7 +43,7 @@ Numbers refer to server table order in the parsed file, including skipped entrie
 Use `--names` to reveal names locally. Use `--json` for an array of server, field and status records.
 Paths and environment values are omitted. Field labels include selected key names.
 
-## Scope and exit codes
+## TOML scope and exit codes
 
 - 0 means no issues in checked fields. Empty configurations, disabled servers and remote URL entries can all yield 0.
 - 1 indicates a missing path, wrong file type or invalid checked field. This takes precedence over 3.
@@ -65,3 +65,32 @@ Motivated by [Codex issue 26011](https://github.com/openai/codex/issues/26011).
 Use trusted local inputs. The checker skips explicit UNC server paths and common variable syntax.
 Filesystem metadata checks follow links and may access mapped drives or mounts.
 Inspect the report before sharing it. MIT license.
+
+## Compare plugin argument paths
+
+For a plugin .mcp.json with this shape
+
+```json
+{"mcpServers":{"demo":{"command":"uv","args":["run","--no-sync","--directory","./bundled-mcp-server","server.py"]}}}
+```
+
+compare the directory argument under two possible launch directories
+
+```sh
+python3 mcp_pathcheck.py plugin/.mcp.json --base workspace --plugin-root plugin --arg-dir 1 3 --json
+```
+
+Both roots must exist. SERVER is **one-based** in JSON object order. INDEX is **zero-based** in args.
+Repeat `--arg-dir SERVER INDEX` or `--arg-file SERVER INDEX` to check more paths.
+Select only literal path operands. The tool does not infer flag semantics. Here server.py is interpreted
+by uv after changing directory, so compare the directory operand alone.
+
+Each row gives separate base and plugin results. Exit 1 also covers `different-target`,
+where both paths have the expected type but refer to different filesystem objects.
+Hard links to one file count as the same target. Exit 2 includes invalid selectors or duplicate JSON keys.
+Unexpanded variable expressions yield an unresolved check.
+
+This mode checks only selected arguments, even for disabled entries. It does not apply cwd,
+invoke commands or predict which root a client uses. Choose the effective directories to compare.
+See [the relative argument report](https://github.com/openai/codex/issues/22842)
+and [a plugin cwd report](https://github.com/openai/codex/issues/37903).

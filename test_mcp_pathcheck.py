@@ -93,3 +93,37 @@ class Checks(unittest.TestCase):
     def test_conflict(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
             m.main(["x", "--env-dir", "CODEX_CLI_PATH"])
+
+    def compare(self, arg, code, selector="--arg-file", number="1", index="0"):
+        body = json.dumps({"mcpServers": {"SECRET": {"args": [arg]}}})
+        return self.check(body, "--base", str(self.root), "--plugin-root",
+                          str(self.root / "bin"), selector, number, index, code=code)
+
+    def test_plugin_only(self):
+        row = self.compare("app", 1)[0]
+        self.assertEqual((row["base"], row["plugin"]), ("missing", "ok"))
+
+    def test_different_target(self):
+        (self.root / "app").touch()
+        self.assertEqual(self.compare("app", 1)[0]["status"], "different-target")
+
+    def test_same_target(self):
+        (self.root / "app").hardlink_to(self.root / "bin" / "app")
+        self.assertEqual(self.compare("app", 0)[0]["status"], "ok")
+
+    def test_directory(self):
+        self.assertEqual(self.compare("app", 1, "--arg-dir")[0]["plugin"], "wrong-type")
+
+    def test_bad_selection(self):
+        for pair in [("0", "0"), ("1", "-1"), ("2", "0"), ("1", "1"), ("SECRET", "0")]:
+            self.compare("app", 2, "--arg-file", *pair)
+
+    def test_dynamic_plugin(self):
+        self.assertEqual(self.compare("$SECRET/app", 3)[0]["status"], "dynamic")
+
+    def test_duplicate(self):
+        self.check('{"mcpServers": {}, "mcpServers": {"SECRET":{"args":["."]}}}',
+                   "--base", ".", "--plugin-root", ".", "--arg-dir", "1", "0", code=2)
+
+    def test_invalid_arg(self):
+        self.assertEqual(self.compare(42, 1)[0]["status"], "invalid")

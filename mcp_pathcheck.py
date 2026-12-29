@@ -1,4 +1,4 @@
-"""Inspect literal local paths in a Codex TOML file without executing servers."""
+"""Inspect literal local paths in Codex TOML or plugin JSON without executing servers."""
 import argparse
 import json
 import os
@@ -90,6 +90,52 @@ def inspect(config, base=None, files=DEFAULT_FILES, dirs=(), names=False):
     return rows
 
 
+def unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError
+    return obj
+
+
+def compare_args(config, base, plugin, selections, names=False):
+    """Compare literal arguments under two explicitly chosen directories."""
+    if not isinstance(config, dict) or not isinstance(config.get("mcpServers"), dict):
+        raise ValueError
+    entries = list(config["mcpServers"].items())
+    rows = []
+    for kind, server_id, arg_index in selections:
+        number, index = int(server_id), int(arg_index)
+        if not (1 <= number <= len(entries)) or index < 0:
+            raise ValueError
+        name, entry = entries[number - 1]
+        if not isinstance(entry, dict) or "url" in entry or not isinstance(entry.get("args"), list):
+            raise ValueError
+        if index >= len(entry["args"]):
+            raise ValueError
+        value = entry["args"][index]
+        left, a = probe(value, base, kind)
+        right, b = probe(value, plugin, kind)
+        if a == b == "ok":
+            try:
+                status = "ok" if left.samefile(right) else "different-target"
+            except (OSError, ValueError, OverflowError):
+                status = "inaccessible"
+        elif "invalid" in (a, b):
+            status = "invalid"
+        elif "wrong-type" in (a, b):
+            status = "wrong-type"
+        elif "missing" in (a, b):
+            status = "missing"
+        else:
+            status = next(state for state in (a, b) if state != "ok")
+        row = {"server": number, "field": f"args[{index}]", "kind": kind,
+               "base": a, "plugin": b, "status": status}
+        if names:
+            row["name"] = name
+        rows.append(row)
+    return rows
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("config", type=Path)
@@ -98,7 +144,16 @@ def main(argv=None):
     parser.add_argument("--env-dir", action="append", default=[], metavar="KEY")
     parser.add_argument("--names", action="store_true", help="include server names")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--plugin-root", type=Path, help="compare .mcp.json arguments with --base")
+    for kind in ("file", "dir"):
+        parser.add_argument("--arg-" + kind, action="append", default=[],
+                            metavar=("SERVER", "INDEX"), nargs=2)
     args = parser.parse_args(argv)
+    selections = [("file", *pair) for pair in args.arg_file]
+    selections.extend(("dir", *pair) for pair in args.arg_dir)
+    if selections or args.plugin_root:
+        if not (selections and args.plugin_root and args.base) or args.env_file or args.env_dir:
+            parser.error("plugin comparison requires --base, --plugin-root and argument selectors only")
     files = tuple(dict.fromkeys([*DEFAULT_FILES, *args.env_file]))
     dirs = tuple(dict.fromkeys(args.env_dir))
     if set(files) & set(dirs) or any(not re.fullmatch(r"[A-Za-z_]\w*", key, re.ASCII)
@@ -108,9 +163,17 @@ def main(argv=None):
         base = args.base.absolute() if args.base else None
         if base and not stat.S_ISDIR(base.stat().st_mode):
             raise ValueError
-        with args.config.open("rb") as stream:
-            config = tomllib.load(stream)
-        rows = inspect(config, base, files, dirs, args.names)
+        if selections:
+            plugin = args.plugin_root.absolute()
+            if not stat.S_ISDIR(plugin.stat().st_mode):
+                raise ValueError
+            with args.config.open("r", encoding="utf-8-sig") as stream:
+                config = json.load(stream, object_pairs_hook=unique_keys)
+            rows = compare_args(config, base, plugin, selections, args.names)
+        else:
+            with args.config.open("rb") as stream:
+                config = tomllib.load(stream)
+            rows = inspect(config, base, files, dirs, args.names)
     except (OSError, ValueError, RecursionError, OverflowError):
         print("Cannot read config, parse MCP tables or use base directory.", file=sys.stderr)
         return 2
@@ -121,9 +184,11 @@ def main(argv=None):
     else:
         for row in rows:
             suffix = " " + json.dumps(row["name"]) if args.names else ""
+            if "plugin" in row:
+                suffix += f' base={row["base"]} plugin={row["plugin"]}'
             print(f'#{row["server"]}{suffix} {row["field"]} {row["status"]}')
     states = {r["status"] for r in rows}
-    if states & {"missing", "wrong-type", "invalid"}:
+    if states & {"missing", "wrong-type", "invalid", "different-target"}:
         return 1
     return 3 if states & UNKNOWN else 0
 
