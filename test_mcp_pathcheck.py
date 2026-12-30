@@ -99,6 +99,41 @@ class Checks(unittest.TestCase):
         return self.check(body, "--base", str(self.root), "--plugin-root",
                           str(self.root / "bin"), selector, number, index, code=code)
 
+    def nested(self, directory, file, code, *options, indices=("0", "1")):
+        body = json.dumps({"mcpServers": {"SECRET": {"args": [directory, file]}}})
+        return self.check(body, "--base", str(self.root), "--plugin-root",
+                          str(self.root / "bin"), "--arg-file-in", "1", *indices,
+                          *options, code=code)
+
+    def test_directory_step(self):
+        row, = self.nested("bin", "app", 1)
+        self.assertEqual((row["base_step"], row["plugin_step"]), ("file", "directory"))
+        self.assertEqual((row["base"], row["plugin"]), ("ok", "missing"))
+        self.assertEqual(row["directory_field"], "args[0]")
+
+    def test_file_step(self):
+        row, = self.nested(".", "app", 1)
+        self.assertEqual((row["base_step"], row["plugin_step"]), ("file", "file"))
+        self.assertEqual(row["base"], "missing")
+        (self.root / "app").touch()
+        self.assertEqual(self.nested(".", "app", 1)[0]["status"], "different-target")
+
+    def test_shared_dir(self):
+        self.assertEqual(self.nested(str(self.root / "bin"), "app", 0)[0]["status"], "ok")
+
+    def test_directory_required_even_for_absolute_file(self):
+        self.assertEqual(self.nested("absent", str(self.root / "bin/app"), 1)[0]["base_step"],
+                         "directory")
+
+    def test_directory_placeholder(self):
+        row, = self.nested("${CLAUDE_PLUGIN_ROOT}", "app", 1, "--compare-claude-root")
+        self.assertEqual((row["base"], row["plugin"]), ("missing", "ok"))
+        self.nested("$SECRET", "app", 3)
+
+    def test_bad_pair(self):
+        for pair in [("0", "0"), ("2", "1"), ("-1", "1")]:
+            self.nested(".", "app", 2, indices=pair)
+
     def test_plugin_only(self):
         row = self.compare("app", 1)[0]
         self.assertEqual((row["base"], row["plugin"]), ("missing", "ok"))

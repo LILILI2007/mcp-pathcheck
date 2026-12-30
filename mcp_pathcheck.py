@@ -111,13 +111,21 @@ def root_operand(value):
     return token, suffix
 
 
+def after_chdir(directory, value, root):
+    parent, status = probe(directory, root, "dir")
+    if status != "ok":
+        return None, status, "directory"
+    target, status = probe(value, parent, "file")
+    return target, status, "file"
+
+
 def compare_args(config, base, plugin, selections, names=False, claude_root=False):
     """Compare literal arguments under two explicitly chosen directories."""
     if not isinstance(config, dict) or not isinstance(config.get("mcpServers"), dict):
         raise ValueError
     entries = list(config["mcpServers"].items())
     rows = []
-    for kind, server_id, arg_index in selections:
+    for kind, server_id, arg_index, *parent_indices in selections:
         number, index = int(server_id), int(arg_index)
         if not (1 <= number <= len(entries)) or index < 0:
             raise ValueError
@@ -127,12 +135,24 @@ def compare_args(config, base, plugin, selections, names=False, claude_root=Fals
         if index >= len(entry["args"]):
             raise ValueError
         value = entry["args"][index]
+        operand = value
+        details = {}
+        if parent_indices:
+            parent_index = int(parent_indices[0])
+            if not 0 <= parent_index < len(entry["args"]) or parent_index == index:
+                raise ValueError
+            operand = entry["args"][parent_index]
+            details["directory_field"] = f"args[{parent_index}]"
         launch = base
         if claude_root:
-            token, value = root_operand(value)
+            token, operand = root_operand(operand)
             launch = base / token
-        left, a = probe(value, launch, kind)
-        right, b = probe(value, plugin, kind)
+        if parent_indices:
+            left, a, details["base_step"] = after_chdir(operand, value, launch)
+            right, b, details["plugin_step"] = after_chdir(operand, value, plugin)
+        else:
+            left, a = probe(operand, launch, kind)
+            right, b = probe(operand, plugin, kind)
         if a == b == "ok":
             try:
                 status = "ok" if left.samefile(right) else "different-target"
@@ -147,7 +167,7 @@ def compare_args(config, base, plugin, selections, names=False, claude_root=Fals
         else:
             status = next(state for state in (a, b) if state != "ok")
         row = {"server": number, "field": f"args[{index}]", "kind": kind,
-               "base": a, "plugin": b, "status": status}
+               "base": a, "plugin": b, "status": status, **details}
         if claude_root:
             row["comparison"] = "literal-vs-claude-root"
         if names:
@@ -170,9 +190,14 @@ def main(argv=None):
     for kind in ("file", "dir"):
         parser.add_argument("--arg-" + kind, action="append", default=[],
                             metavar=("SERVER", "INDEX"), nargs=2)
+    parser.add_argument("--arg-file-in", action="append", default=[], nargs=3,
+                        metavar=("SERVER", "DIR_INDEX", "FILE_INDEX"),
+                        help="check a file after changing to a directory argument")
     args = parser.parse_args(argv)
     selections = [("file", *pair) for pair in args.arg_file]
     selections.extend(("dir", *pair) for pair in args.arg_dir)
+    selections.extend(("file", server, file, directory)
+                      for server, directory, file in args.arg_file_in)
     if selections or args.plugin_root or args.compare_claude_root:
         if not (selections and args.plugin_root and args.base) or args.env_file or args.env_dir:
             parser.error("plugin comparison requires --base, --plugin-root and argument selectors only")
@@ -208,6 +233,9 @@ def main(argv=None):
         for row in rows:
             suffix = " " + json.dumps(row["name"]) if args.names else ""
             if "plugin" in row:
+                if "directory_field" in row:
+                    suffix += (f' via={row["directory_field"]} base-step={row["base_step"]}'
+                               f' plugin-step={row["plugin_step"]}')
                 if "comparison" in row:
                     suffix += " " + row["comparison"]
                 suffix += f' base={row["base"]} plugin={row["plugin"]}'

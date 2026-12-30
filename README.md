@@ -83,7 +83,8 @@ python3 mcp_pathcheck.py plugin/.mcp.json --base workspace --plugin-root plugin 
 Both roots must exist. SERVER is **one-based** in JSON object order. INDEX is **zero-based** in args.
 Repeat `--arg-dir SERVER INDEX` or `--arg-file SERVER INDEX` to check more paths.
 Select only literal path operands. The tool does not infer flag semantics. Here server.py is interpreted
-by uv after changing directory, so compare the directory operand alone.
+by uv after changing directory. To check the script itself, use the
+paired selector below.
 
 Each row gives separate base and plugin results. Exit 1 also covers `different-target`,
 where both paths have the expected type but refer to different filesystem objects.
@@ -94,6 +95,30 @@ This mode checks only selected arguments, even for disabled entries. It does not
 invoke commands or predict which root a client uses. Choose the effective directories to compare.
 See [the relative argument report](https://github.com/openai/codex/issues/22842)
 and [a plugin cwd report](https://github.com/openai/codex/issues/37903).
+
+### Resolve a file after changing directory
+
+For the uv example above, argument 3 selects the directory and argument
+4 names the script. Both directories can exist while only one contains
+the expected script. Run
+
+~~~sh
+python3 mcp_pathcheck.py plugin/.mcp.json --base workspace --plugin-root plugin --arg-file-in 1 3 4 --json
+~~~
+
+Repeat --arg-file-in SERVER DIR_INDEX FILE_INDEX for more pairs.
+The checker tests the directory under each root, then resolves the
+file from that directory. Even an absolute file needs a usable directory
+for the change to succeed. JSON base_step and plugin_step show whether
+each check stopped at directory or reached file. A different-target
+finding compares the final files, so separate folders containing hard
+links to the same file can pass. Use --arg-dir separately to compare
+the directories themselves.
+
+With --compare-claude-root the placeholder applies to the directory
+operand only. The file is still a literal. Select arguments manually.
+This models a directory change such as uv --directory, not a project
+selection flag such as uv --project. No process changes directory.
 
 ### Compare literal and substituted plugin roots
 
