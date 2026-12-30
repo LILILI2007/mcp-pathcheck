@@ -94,3 +94,35 @@ This mode checks only selected arguments, even for disabled entries. It does not
 invoke commands or predict which root a client uses. Choose the effective directories to compare.
 See [the relative argument report](https://github.com/openai/codex/issues/22842)
 and [a plugin cwd report](https://github.com/openai/codex/issues/37903).
+
+### Compare literal and substituted plugin roots
+
+The [Claude plugin manifest](https://code.claude.com/docs/en/plugins/manifest-reference)
+shows `${CLAUDE_PLUGIN_ROOT}/server.js` as an MCP argument. A
+[Codex issue](https://github.com/openai/codex/issues/19582) describes
+a client passing the placeholder literally. To test both interpretations
+for a plugin with this configuration
+
+```json
+{"mcpServers":{"sample":{"command":"node","args":["${CLAUDE_PLUGIN_ROOT}/server.js"]}}}
+```
+
+run the following from the parent of the workspace and plugin directories.
+
+```sh
+python3 mcp_pathcheck.py plugin/.mcp.json --base workspace --plugin-root plugin --arg-file 1 0 --compare-claude-root
+```
+
+Here `base=missing plugin=ok` means the file is absent beneath a directory
+literally named `${CLAUDE_PLUGIN_ROOT}` in the workspace but present under
+the supplied plugin root. If both files exist, `different-target` warns
+that the two interpretations could launch different code. JSON adds
+`"comparison": "literal-vs-claude-root"`. The tool neither reads that
+environment variable nor determines how a particular client behaves.
+
+Each selected operand must be the exact placeholder or that placeholder
+followed by a slash and a simple relative path. Empty, dot and parent
+components, backslashes, colons, dollar or percent signs in the suffix
+and a leading tilde in the suffix give exit 2. Use the bare placeholder
+with `--arg-dir` for a directory option. Without this flag, placeholders
+remain dynamic.

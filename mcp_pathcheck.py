@@ -97,7 +97,21 @@ def unique_keys(pairs):
     return obj
 
 
-def compare_args(config, base, plugin, selections, names=False):
+def root_operand(value):
+    """Split the documented placeholder form without consulting the environment."""
+    token = "${CLAUDE_PLUGIN_ROOT}"
+    if value == token:
+        return token, "."
+    if not isinstance(value, str) or not value.startswith(token + "/"):
+        raise ValueError
+    suffix = value[len(token) + 1:]
+    if (any(part in ("", ".", "..") for part in suffix.split("/"))
+            or any(char in suffix for char in "\\:$%\x00") or suffix.startswith("~")):
+        raise ValueError
+    return token, suffix
+
+
+def compare_args(config, base, plugin, selections, names=False, claude_root=False):
     """Compare literal arguments under two explicitly chosen directories."""
     if not isinstance(config, dict) or not isinstance(config.get("mcpServers"), dict):
         raise ValueError
@@ -113,7 +127,11 @@ def compare_args(config, base, plugin, selections, names=False):
         if index >= len(entry["args"]):
             raise ValueError
         value = entry["args"][index]
-        left, a = probe(value, base, kind)
+        launch = base
+        if claude_root:
+            token, value = root_operand(value)
+            launch = base / token
+        left, a = probe(value, launch, kind)
         right, b = probe(value, plugin, kind)
         if a == b == "ok":
             try:
@@ -130,6 +148,8 @@ def compare_args(config, base, plugin, selections, names=False):
             status = next(state for state in (a, b) if state != "ok")
         row = {"server": number, "field": f"args[{index}]", "kind": kind,
                "base": a, "plugin": b, "status": status}
+        if claude_root:
+            row["comparison"] = "literal-vs-claude-root"
         if names:
             row["name"] = name
         rows.append(row)
@@ -145,13 +165,15 @@ def main(argv=None):
     parser.add_argument("--names", action="store_true", help="include server names")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--plugin-root", type=Path, help="compare .mcp.json arguments with --base")
+    parser.add_argument("--compare-claude-root", action="store_true",
+                        help="compare literal and substituted Claude plugin root operands")
     for kind in ("file", "dir"):
         parser.add_argument("--arg-" + kind, action="append", default=[],
                             metavar=("SERVER", "INDEX"), nargs=2)
     args = parser.parse_args(argv)
     selections = [("file", *pair) for pair in args.arg_file]
     selections.extend(("dir", *pair) for pair in args.arg_dir)
-    if selections or args.plugin_root:
+    if selections or args.plugin_root or args.compare_claude_root:
         if not (selections and args.plugin_root and args.base) or args.env_file or args.env_dir:
             parser.error("plugin comparison requires --base, --plugin-root and argument selectors only")
     files = tuple(dict.fromkeys([*DEFAULT_FILES, *args.env_file]))
@@ -169,7 +191,8 @@ def main(argv=None):
                 raise ValueError
             with args.config.open("r", encoding="utf-8-sig") as stream:
                 config = json.load(stream, object_pairs_hook=unique_keys)
-            rows = compare_args(config, base, plugin, selections, args.names)
+            rows = compare_args(config, base, plugin, selections, args.names,
+                                args.compare_claude_root)
         else:
             with args.config.open("rb") as stream:
                 config = tomllib.load(stream)
@@ -185,6 +208,8 @@ def main(argv=None):
         for row in rows:
             suffix = " " + json.dumps(row["name"]) if args.names else ""
             if "plugin" in row:
+                if "comparison" in row:
+                    suffix += " " + row["comparison"]
                 suffix += f' base={row["base"]} plugin={row["plugin"]}'
             print(f'#{row["server"]}{suffix} {row["field"]} {row["status"]}')
     states = {r["status"] for r in rows}

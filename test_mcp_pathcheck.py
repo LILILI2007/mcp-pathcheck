@@ -121,6 +121,38 @@ class Checks(unittest.TestCase):
     def test_dynamic_plugin(self):
         self.assertEqual(self.compare("$SECRET/app", 3)[0]["status"], "dynamic")
 
+    def placeholder(self, arg, code=1, selector="--arg-file"):
+        body = json.dumps({"mcpServers": {"SECRET": {"args": [arg]}}})
+        return self.check(body, "--base", str(self.root), "--plugin-root",
+                          str(self.root / "bin"), selector, "1", "0",
+                          "--compare-claude-root", code=code)
+
+    def test_root_file(self):
+        arg = "${CLAUDE_PLUGIN_ROOT}/app"
+        self.assertEqual(self.compare(arg, 3)[0]["status"], "dynamic")
+        with patch.dict("os.environ", CLAUDE_PLUGIN_ROOT="SECRET"):
+            row = self.placeholder(arg)[0]
+        self.assertEqual(row["comparison"], "literal-vs-claude-root")
+        self.assertEqual((row["base"], row["plugin"]), ("missing", "ok"))
+
+    def test_root_directory(self):
+        token = "${CLAUDE_PLUGIN_ROOT}"
+        self.assertEqual(self.placeholder(token, 1, "--arg-dir")[0]["plugin"], "ok")
+        (self.root / token).mkdir()
+        self.assertEqual(self.placeholder(token, 1, "--arg-dir")[0]["status"], "different-target")
+
+    def test_root_operands(self):
+        token = "${CLAUDE_PLUGIN_ROOT}"
+        for value in [None, 42, "$SECRET/x", token + "x", token + "/../x",
+                      token + "/C:/x", token + "//x", token + "/$SECRET",
+                      token + "/a\\x", token + "/%SECRET%", token + "/"]:
+            self.placeholder(value, 2)
+        self.assertEqual(self.placeholder(token + "/SECRET/app")[0]["plugin"], "missing")
+
+    def test_root_requires_plugin_mode(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            m.main(["x", "--compare-claude-root"])
+
     def test_duplicate(self):
         self.check('{"mcpServers": {}, "mcpServers": {"SECRET":{"args":["."]}}}',
                    "--base", ".", "--plugin-root", ".", "--arg-dir", "1", "0", code=2)
